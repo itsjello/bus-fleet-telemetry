@@ -1,0 +1,147 @@
+"""Runs against a real Postgres. It empties every table, so point it at a throwaway database."""
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+URL = os.environ.get("TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL is not set")
+
+T0 = datetime(2026, 12, 18, 10, 0, 0, tzinfo=timezone.utc)
+
+
+class Clock:
+    now = T0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", URL)
+    from app.main import app
+
+    clock = Clock()
+    real_clock = app.state.clock
+    app.state.clock = clock  # restored by hand: monkeypatch cannot restore app.state
+    with TestClient(app) as test_client:
+        with app.state.pool.connection() as conn:
+            conn.execute("TRUNCATE alerts, telemetry, devices, rejected_messages, counters RESTART IDENTITY")
+        test_client.clock = clock
+        yield test_client
+    app.state.clock = real_clock
+
+
+def message(seq, *, second=None, temp=40.0, ts=None, device="bus-017"):
+    ts = ts or T0 + timedelta(seconds=seq if second is None else second)
+    return {
+        "device_id": device,
+        "seq": seq,
+        "ts": ts.isoformat(),
+        "battery": {"soc": 71.5, "temp_c": temp},
+        "gps": {"lat": 12.9716, "lon": 77.5946},
+    }
+
+
+def send(client, body):
+    return client.post("/ingest", content=body if isinstance(body, (str, bytes)) else json.dumps(body))
+
+
+def history(client, start=T0 - timedelta(hours=1), end=T0 + timedelta(hours=1)):
+    params = {"from": start.isoformat(), "to": end.isoformat()}
+    return client.get("/devices/bus-017/telemetry", params=params)
+
+
+def test_duplicate_is_stored_once_and_does_not_count_towards_an_alert(client):
+    results = [send(client, message(1, temp=57)).json()["result"] for _ in range(3)]
+    assert results == ["stored", "duplicate", "duplicate"]
+    assert len(history(client).json()) == 1
+    assert client.get("/alerts").json() == []
+    assert client.get("/stats").json()["duplicate"] == 2
+
+
+def test_out_of_order_is_stored_but_latest_uses_newest_ts(client):
+    for seq, temp in [(10, 42), (12, 44), (11, 41)]:
+        send(client, message(seq, temp=temp))
+    assert [r["seq"] for r in history(client).json()] == [10, 11, 12]
+    assert client.get("/devices").json()[0]["battery"]["temp_c"] == 44
+
+
+@pytest.mark.parametrize("bad_ts", [datetime(1970, 1, 1, tzinfo=timezone.utc), T0 + timedelta(days=1)])
+def test_wrong_clock_is_kept_flagged_and_still_alerts(client, bad_ts):
+    for seq in (1, 2, 3):
+        client.clock.now = T0 + timedelta(seconds=seq)
+        send(client, message(seq, temp=57, ts=bad_ts))
+    readings = history(client).json()
+    assert [r["clock_valid"] for r in readings] == [False] * 3
+    assert datetime.fromisoformat(readings[0]["ts"]) == bad_ts
+    assert len(client.get("/alerts?status=open").json()) == 1
+    assert client.get("/stats").json()["clock_invalid"] == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{not json",
+        "",
+        "[]",
+        b"\xff\xfe\x00",
+        json.dumps({k: v for k, v in message(1).items() if k != "battery"}),
+        json.dumps(message(1) | {"seq": 2**70}),
+        json.dumps(message(1) | {"device_id": "bus\u0000"}),
+        json.dumps(message(1, temp=float("nan"))),
+    ],
+)
+def test_bad_message_is_rejected_counted_and_service_keeps_running(client, body):
+    assert send(client, body).status_code in (400, 422)
+    assert client.get("/stats").json()["rejected"] == 1
+    assert send(client, message(2)).status_code == 200
+
+
+@pytest.mark.parametrize("ts", ["9999-12-31T23:59:59-01:00", "0001-01-01T00:00:00+01:00"])
+def test_unreadable_timestamp_is_rejected_and_history_still_works(client, ts):
+    send(client, message(1))
+    assert send(client, message(2) | {"ts": ts}).status_code == 422
+    assert [r["seq"] for r in history(client).json()] == [1]
+    assert client.get("/stats").json()["rejected"] == 1
+
+
+def test_silent_device_goes_offline_after_five_minutes(client):
+    send(client, message(1))
+    client.clock.now = T0 + timedelta(seconds=299)
+    assert client.get("/devices").json()[0]["status"] == "online"
+    assert client.get("/devices").json()[0]["last_seen"] == "2026-12-18T10:00:00Z"
+    client.clock.now = T0 + timedelta(seconds=300)
+    assert client.get("/devices").json()[0]["status"] == "offline"
+
+
+def test_alert_lifecycle_and_filter(client):
+    for seq, temp in enumerate([54, 56, 57, 58, 56, 52, 53], start=1):
+        send(client, message(seq, temp=temp))
+    [alert] = client.get("/alerts?status=open").json()
+    assert alert["max_temp_c"] == 58 and alert["closed_at"] is None
+    send(client, message(8, temp=49))
+    assert client.get("/alerts?status=open").json() == []
+    assert len(client.get("/alerts?status=closed").json()) == 1
+    assert client.get("/alerts?status=nope").status_code == 422
+
+
+def test_concurrent_messages_make_one_alert(client):
+    with ThreadPoolExecutor(10) as pool:
+        codes = list(pool.map(lambda seq: send(client, message(seq, temp=57)).status_code, range(1, 41)))
+    assert codes == [200] * 40
+    assert len(client.get("/alerts").json()) == 1
+
+
+def test_history_range_and_errors(client):
+    for seq in (1, 2, 3):
+        send(client, message(seq))
+    two = history(client, T0 + timedelta(seconds=2), T0 + timedelta(seconds=3))
+    assert [r["seq"] for r in two.json()] == [2, 3]
+    assert history(client, T0 + timedelta(hours=1), T0).status_code == 400
+    assert client.get("/devices/nope/telemetry?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z").status_code == 404
