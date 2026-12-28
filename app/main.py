@@ -61,6 +61,8 @@ def get_telemetry(
     start: AwareDatetime = Query(alias="from"),
     end: AwareDatetime = Query(alias="to"),
 ):
+    if "\x00" in device_id:  # Postgres text cannot hold NUL
+        raise HTTPException(404, "unknown device")
     if start > end:
         raise HTTPException(400, "'from' must not be after 'to'")
     with app.state.pool.connection() as conn:
