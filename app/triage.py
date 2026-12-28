@@ -93,10 +93,11 @@ def diagnose(conn, device_id: str, now: datetime) -> dict:
     check("Last position", True, f"{last['lat']}, {last['lon']}")
 
     if quiet:
+        if still_rejecting:
+            shared = " Other buses stopped at the same moment, so look for a change that affects them all." if fleet_wide else ""
+            return report("It is still sending, but its messages are being rejected. Read the reasons below." + shared)
         if fleet_wide:
             return report("Most of the fleet is quiet too. Suspect the API, database or network, not this bus.")
-        if still_rejecting:
-            return report("It is still sending, but its messages are being rejected. Read the reasons below.")
         hint = "" if battery_ok else " Its last battery reading was abnormal, so check that first."
         if rejected:
             hint += f" Some messages were rejected before it stopped, the last {_ago(rejected[0]['received_at'], now)}."

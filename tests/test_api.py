@@ -204,6 +204,17 @@ def test_late_message_with_lower_seq_is_not_a_clock_jump(client):
     assert client.get("/stats").json()["out_of_order"] == 1
 
 
+def test_triage_fleet_wide_rejections_are_not_blamed_on_infrastructure(client):
+    devices = ("bus-017", "bus-001", "bus-002")
+    for device in devices:
+        send(client, message(1, second=0, device=device))
+    client.clock.now += timedelta(seconds=30)
+    for device in devices:
+        send(client, {k: v for k, v in message(2, device=device).items() if k != "battery"})
+    verdict = triage(client, 1)["verdict"]
+    assert "being rejected" in verdict and "affects them all" in verdict
+
+
 def test_silent_device_goes_offline_after_five_minutes(client):
     send(client, message(1))
     client.clock.now = T0 + timedelta(seconds=299)
