@@ -12,6 +12,11 @@ A bus is marked offline after 5 minutes of silence. To see it sooner: `OFFLINE_A
 
 `docker compose down -v` removes the stored data.
 
+## Dashboard
+
+http://localhost:8000/dashboard shows the fleet moving on a map, alerts, counters and one bus's temperature chart.
+Its buttons drive an extra test bus, `bus-099`, to trigger each case by hand. The data it sends is stored like any other.
+
 ## API
 
 | Endpoint | Returns |
@@ -63,18 +68,28 @@ At that size the telemetry table would need time partitioning and a retention po
 
 ## Triage: "bus-017 stopped showing data at 10:00. How do you find out why?"
 
-1. **One bus or many?** `GET /devices`. If many went quiet together, suspect the API, database or network
+Work out where between the bus and the screen the data stopped. The dashboard's **Diagnose** button
+(or `GET /devices/bus-017/triage`) runs these checks:
+
+1. **One bus or many?** If most of the fleet went quiet together, suspect the API, database or network
    (`docker compose ps`, `docker compose logs api db`, `GET /health`).
-2. **What did it last say?** `GET /devices/bus-017/telemetry` around 10:00. Look for low battery, high temperature,
-   location (a depot or a coverage gap) and missing `seq` numbers.
-3. **Is it sending data that we reject?**
+2. **Is the server still hearing from it?** Look at `last_seen`.
+3. **If not:**
+   - Look for rejected messages since then (bad format, for example after a firmware update).
+   - If there are none, nothing is arriving: check the bus's power, SIM and mobile coverage.
+   - Its last readings give clues: low charge, high temperature, or a location with no signal.
+4. **If it is, but no new data shows:**
+   - **Repeated `seq`.** After a reboot, reused numbers are dropped as duplicates. `last_seen` moves while
+     no new reading is stored.
+   - **Clock jumped back.** A clock 2 hours slow is within the 30-day limit, so readings are filed 2 hours
+     earlier and do not update the latest state. Query the history for earlier times.
 
-       docker compose exec db psql -U fleet -c "SELECT received_at, reason, body FROM rejected_messages WHERE device_id = 'bus-017' ORDER BY id DESC LIMIT 20"
+The diagnosis treats 10 seconds of silence as quiet, much sooner than the 5 minutes for `offline`.
+It only sees what reached the server, so power and network still have to be checked at the source.
 
-   Malformed JSON has no readable `device_id`, so also search the `body` column for `bus-017`.
-4. **Is its clock wrong?** Data may be there under a surprising `ts`: check for `clock_valid: false`.
-5. **Nothing arriving at all?** The fault is before the server: the bus is switched off, the device has lost power,
-   or it has no mobile signal. Check the SIM and network logs, then the device itself.
+To read the rejected messages directly:
+
+    docker compose exec db psql -U fleet -c "SELECT received_at, reason, body FROM rejected_messages WHERE body LIKE '%bus-017%' ORDER BY id DESC LIMIT 20"
 
 ## Check the running system
 
