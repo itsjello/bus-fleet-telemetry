@@ -54,6 +54,8 @@ At that size the telemetry table would need time partitioning and a retention po
 - **Wrong clock.** A `ts` more than 60 seconds ahead of the server, or more than 30 days behind, is treated as wrong.
   The reading keeps its original `ts`, is returned with `clock_valid: false`, and uses the server's receive time for
   history, latest state and alerts. So a bus with a broken clock can still raise an overheat alert.
+- **Clock jumping back.** A message with a higher `seq` but an earlier `ts` than the latest one is treated the same
+  way, even inside that window. A late message has a lower `seq`, so it is not affected.
 - **Impossible timestamps.** A `ts` with a year below 2 or above 9998 cannot be read back reliably, so the message is
   rejected with `422`, saved in `rejected_messages` and counted.
 - **Late readings** are kept in history but do not change alerts. A hot reading that arrives late therefore does not
@@ -81,8 +83,9 @@ Work out where between the bus and the screen the data stopped. The dashboard's 
 4. **If it is, but no new data shows:**
    - **Repeated `seq`.** After a reboot, reused numbers are dropped as duplicates. `last_seen` moves while
      no new reading is stored.
-   - **Clock jumped back.** A clock 2 hours slow is within the 30-day limit, so readings are filed 2 hours
-     earlier and do not update the latest state. Query the history for earlier times.
+   - **Wrong or delayed times.** A clock that jumps back is flagged `clock_valid: false` and filed under the
+     server's time. A device that was slow from its first message, or is replaying a backlog, files readings
+     under earlier times, so query the history for those.
 
 The diagnosis treats 10 seconds of silence as quiet, much sooner than the 5 minutes for `offline`.
 It only sees what reached the server, so power and network still have to be checked at the source.

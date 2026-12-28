@@ -106,6 +106,11 @@ def diagnose(conn, device_id: str, now: datetime) -> dict:
             "It is sending, but every message repeats a stored seq and is dropped. "
             "Did the device reboot and restart its numbering?"
         )
+    if not last["clock_valid"]:
+        return report(
+            "It is sending, but its clock is wrong. "
+            "Readings are filed under the time the server received them."
+        )
     if not clock_ok:
         return report(
             "It is sending, but its clock is wrong or it is replaying old readings. "

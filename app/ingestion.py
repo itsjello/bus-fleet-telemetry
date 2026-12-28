@@ -97,7 +97,14 @@ def store(conn, message: Message, received_at: datetime) -> str:
         (message.device_id, received_at),
     ).fetchone()
 
-    clock_valid = clock_is_valid(message.ts, received_at)
+    # A later message (higher seq) with an earlier time means the device clock jumped back.
+    # A late message is different: its seq is lower.
+    stepped_back = (
+        device["latest_seq"] is not None
+        and message.seq > device["latest_seq"]
+        and message.ts < device["latest_event_time"]
+    )
+    clock_valid = clock_is_valid(message.ts, received_at) and not stepped_back
     event_time = message.ts if clock_valid else received_at
 
     inserted = conn.execute(
@@ -112,7 +119,7 @@ def store(conn, message: Message, received_at: datetime) -> str:
         count(conn, "duplicate")
         return "duplicate"
 
-    newest = device["latest_event_time"] is None or (event_time, message.seq) > (
+    newest = stepped_back or device["latest_event_time"] is None or (event_time, message.seq) > (
         device["latest_event_time"], device["latest_seq"]
     )
     if newest:

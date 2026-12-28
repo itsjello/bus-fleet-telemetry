@@ -184,6 +184,26 @@ def test_history_of_a_nul_device_id_is_not_found(client):
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("first_offset", [timedelta(0), timedelta(seconds=45)])
+def test_clock_jumping_back_still_alerts_and_clears(client, first_offset):
+    send(client, message(1, ts=T0 + first_offset))
+    for seq, temp in enumerate([60, 60, 60], start=2):
+        client.clock.now = T0 + timedelta(seconds=seq)
+        send(client, message(seq, temp=temp, ts=client.clock.now - timedelta(hours=2)))
+    assert len(client.get("/alerts?status=open").json()) == 1
+    assert client.get("/devices").json()[0]["battery"]["temp_c"] == 60
+    assert "clock is wrong" in triage(client, 1)["verdict"]
+    send(client, message(5, temp=45, ts=client.clock.now))  # clock corrected
+    assert client.get("/alerts?status=open").json() == []
+
+
+def test_late_message_with_lower_seq_is_not_a_clock_jump(client):
+    send(client, message(5))
+    send(client, message(4))
+    assert [r["clock_valid"] for r in history(client).json()] == [True, True]
+    assert client.get("/stats").json()["out_of_order"] == 1
+
+
 def test_silent_device_goes_offline_after_five_minutes(client):
     send(client, message(1))
     client.clock.now = T0 + timedelta(seconds=299)

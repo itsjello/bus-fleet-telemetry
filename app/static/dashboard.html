@@ -259,7 +259,10 @@ for (const button of $("filters").children) button.onclick = () => { alertFilter
 const actions = {
   glitch: () => send(JSON.stringify(reading(58)), "one 58° reading"),
   duplicate: async () => { const m = JSON.stringify(last || reading()); if (!last) { last = JSON.parse(m); await send(m, "first copy"); } await send(m, "same message again"); },
-  late: () => send(JSON.stringify(reading(testTemp, 30)), "reading from 30 s ago"),
+  late: async () => {
+    if (!last) await tick("current reading first");
+    await send(JSON.stringify({ ...reading(testTemp, 30), seq: last.seq - 30000 }), "reading from 30 s ago");
+  },
   clock: () => send(JSON.stringify({ ...reading(), ts: "1970-01-01T00:00:00Z" }), "1970 timestamp"),
   malformed: () => send('{"device_id": "bus-099", "seq": ', "malformed JSON"),
   nobattery: () => { const m = reading(); delete m.battery; return send(JSON.stringify(m), "no battery"); },
