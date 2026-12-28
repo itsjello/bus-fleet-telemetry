@@ -62,7 +62,8 @@ def main():
         any(a["device_id"] == "bus-017" and a["closed_at"] and a["max_temp_c"] > 55 for a in closed),
         "no closed alert yet; wait about 3 minutes after starting",
     )
-    others = sorted({a["device_id"] for a in alerts} - {"bus-017"})
+    # Only simulator buses: the dashboard's test bus (bus-099) may have alerts of its own.
+    others = sorted({a["device_id"] for a in alerts} & set(BUSES) - {"bus-017"})
     check("A single hot reading (bus-008) raises no alert", "bus-008" not in others)
     check("No other bus has an alert", not others, f"alerts for {others}")
     check("No bus has two open alerts", len(opened) == len({a["device_id"] for a in opened}))

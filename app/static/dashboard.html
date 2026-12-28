@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet test dashboard</title>
+<style>
+  :root { color-scheme: light dark;
+    --page:#f9f9f7; --card:#fcfcfb; --ink:#0b0b0b; --muted:#6b6a66; --line:#e1e0d9;
+    --series:#2a78d6; --good:#0ca30c; --critical:#d03b3b; --off:#8a8984; }
+  @media (prefers-color-scheme: dark) { :root {
+    --page:#0d0d0d; --card:#1a1a19; --ink:#fff; --muted:#a3a29c; --line:#2c2c2a; --series:#3987e5; } }
+  * { box-sizing:border-box }
+  body { margin:0; padding:16px; background:var(--page); color:var(--ink); font:14px/1.4 system-ui,sans-serif }
+  h1 { font-size:18px; margin:0 0 12px } h2 { font-size:14px; margin:0 0 8px }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:12px }
+  .tiles b { display:block; font-size:24px } .tiles span { color:var(--muted) }
+  .layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(300px,1fr); gap:12px; align-items:start }
+  @media (max-width:850px) { .layout { grid-template-columns:1fr } }
+  .stack { display:grid; gap:12px }
+  #map { position:relative; height:460px; overflow:hidden;
+    background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+    background-size:46px 46px }
+  .bus { position:absolute; transform:translate(-50%,-50%); transition:left 1s linear, top 1s linear;
+    background:none; border:0; padding:2px; cursor:pointer; color:var(--ink); text-align:center; font-size:11px }
+  .bus svg { display:block; margin:auto; fill:var(--good) }
+  .bus.hot svg { fill:var(--critical); animation:pulse .7s infinite alternate }
+  .bus.offline { opacity:.55 } .bus.offline svg { fill:var(--off) }
+  .bus.selected { outline:2px solid var(--series); border-radius:6px }
+  @keyframes pulse { to { transform:scale(1.25) } }
+  @media (prefers-reduced-motion: reduce) { .bus, .bus.hot svg { transition:none; animation:none } }
+  button.act { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line);
+    border-radius:6px; padding:6px 10px; cursor:pointer }
+  button.act:hover { border-color:var(--series) } button.act[aria-pressed="true"] { border-color:var(--series); border-width:2px }
+  .buttons { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px }
+  .muted { color:var(--muted) }
+  #log { font:12px ui-monospace,monospace; height:96px; overflow:auto; margin:0; white-space:pre-wrap }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums }
+  td,th { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line) }
+  .scroll { max-height:220px; overflow:auto }
+  #chart { width:100%; height:150px; display:block; touch-action:none }
+  #chart text { fill:var(--muted); font-size:11px }
+</style>
+</head>
+<body>
+<h1>Fleet test dashboard <span id="health" class="muted"></span></h1>
+<div class="tiles" id="tiles"></div>
+<div class="layout">
+  <div class="stack">
+    <div class="card">
+      <h2>Live map</h2>
+      <div id="map"></div>
+      <div class="muted">Green: online · Red, pulsing, ⚠: open overheat alert · Grey, faded: offline. Click a bus.</div>
+    </div>
+    <div class="card">
+      <h2 id="chartTitle">Battery temperature</h2>
+      <svg id="chart" role="img" aria-label="Battery temperature over the last 5 minutes"></svg>
+      <div class="muted">An alert opens after 3 readings above 55° and closes below 50°.</div>
+      <div id="readout" class="muted">Hover over the line to see a reading.</div>
+    </div>
+    <div class="card">
+      <h2>Triage: why did a bus stop showing data?</h2>
+      <div class="buttons"><button class="act" id="diagnose">Diagnose bus-017</button></div>
+      <p id="verdict" class="muted">Click a bus on the map, then diagnose it.</p>
+      <table id="checks"></table>
+      <table id="reasons"></table>
+    </div>
+  </div>
+  <div class="stack">
+    <div class="card">
+      <h2>Test bus (bus-099)</h2>
+      <div class="buttons">
+        <button class="act" id="power" aria-pressed="false">Start test bus</button>
+      </div>
+      <p class="muted">Keep this tab visible: browsers slow timers in background tabs.</p>
+      <div class="buttons" id="temps">
+        <button class="act" data-temp="42" aria-pressed="true">Normal 42°</button>
+        <button class="act" data-temp="58" aria-pressed="false">Overheat 58°</button>
+        <button class="act" data-temp="52" aria-pressed="false">Warm 52°</button>
+        <button class="act" data-temp="45" aria-pressed="false">Cool 45°</button>
+      </div>
+      <div class="buttons">
+        <button class="act" data-do="glitch">One hot glitch</button>
+        <button class="act" data-do="duplicate">Duplicate</button>
+        <button class="act" data-do="late">Late reading</button>
+        <button class="act" data-do="clock">1970 clock</button>
+        <button class="act" data-do="malformed">Malformed JSON</button>
+        <button class="act" data-do="nobattery">No battery</button>
+      </div>
+      <div class="muted">Ongoing fault, to practise triage:</div>
+      <div class="buttons" id="faults">
+        <button class="act" data-fault="" aria-pressed="true">None</button>
+        <button class="act" data-fault="slow" aria-pressed="false">Clock 2 h slow</button>
+        <button class="act" data-fault="seq" aria-pressed="false">Stuck seq</button>
+        <button class="act" data-fault="battery" aria-pressed="false">Always no battery</button>
+      </div>
+      <pre id="log" aria-live="polite">Server replies appear here.</pre>
+    </div>
+    <div class="card">
+      <h2>Alerts</h2>
+      <div class="buttons" id="filters">
+        <button class="act" data-status="" aria-pressed="true">All</button>
+        <button class="act" data-status="open" aria-pressed="false">Open</button>
+        <button class="act" data-status="closed" aria-pressed="false">Closed</button>
+      </div>
+      <div class="scroll"><table id="alerts"></table></div>
+    </div>
+    <div class="card">
+      <h2>All buses</h2>
+      <div class="scroll"><table id="fleet"></table></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const BUS_ICON = '<svg width="30" height="22" viewBox="0 0 30 22" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="4"/><path d="M5 5h6v5H5zm8 0h6v5h-6zm8 0h4v5h-4z" style="fill:var(--card)"/><circle cx="8" cy="18" r="3"/><circle cx="22" cy="18" r="3"/></svg>';
+const TEST_BUS = "bus-099";
+let selected = "bus-017", alertFilter = "", testTemp = 42, fault = "", diagnosing = null, timer = null, last = null, points = [];
+const markers = new Map();
+
+const getJson = async url => { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); };
+const time = iso => new Date(iso).toLocaleTimeString();
+
+function row(cells, tag = "td") {
+  const tr = document.createElement("tr");
+  for (const value of cells) { const cell = document.createElement(tag); cell.textContent = value; tr.append(cell); }
+  return tr;
+}
+
+// Fixed bounds around the simulator's routes, so the map does not jump as buses move.
+const place = gps => ({
+  x: Math.min(96, Math.max(4, (gps.lon - 77.5646) / 0.06 * 100)),
+  y: Math.min(94, Math.max(6, (12.9996 - gps.lat) / 0.056 * 100)),
+});
+
+function drawFleet(devices, hot) {
+  for (const d of devices) {
+    let marker = markers.get(d.device_id);
+    if (!marker) {
+      marker = document.createElement("button");
+      marker.innerHTML = BUS_ICON + "<span></span>";
+      marker.onclick = () => { selected = d.device_id; refresh(); };
+      $("map").append(marker);
+      markers.set(d.device_id, marker);
+    }
+    const isHot = hot.has(d.device_id), { x, y } = place(d.gps);
+    marker.className = "bus" + (d.status === "offline" ? " offline" : isHot ? " hot" : "") + (d.device_id === selected ? " selected" : "");
+    marker.style.left = x + "%"; marker.style.top = y + "%";
+    marker.querySelector("span").textContent = (isHot ? "⚠ " : "") + d.device_id.replace("bus-", "");
+    marker.title = `${d.device_id}: ${d.status}, ${d.battery.temp_c}°C, ${d.battery.soc}% charge, last seen ${time(d.last_seen)}`;
+  }
+  $("fleet").replaceChildren(row(["Bus", "Status", "Temp °C", "Charge %", "Last seen"], "th"),
+    ...devices.map(d => row([d.device_id, d.status, d.battery.temp_c, d.battery.soc, time(d.last_seen)])));
+}
+
+function drawChart() {
+  const svg = $("chart"), w = svg.clientWidth, h = 150, left = 28, right = w - 8;
+  $("chartTitle").textContent = `Battery temperature, ${selected}, last 5 minutes`;
+  const temps = points.map(p => p.battery.temp_c);
+  const low = Math.min(30, ...temps), high = Math.max(65, ...temps);
+  // The same time the API orders by, so late readings do not make the line double back.
+  const when = p => p.clock_valid ? p.ts : p.received_at;
+  const now = Date.now(), x = p => left + (Date.parse(when(p)) - (now - 300000)) / 300000 * (right - left);
+  const y = t => 8 + (high - t) / (high - low) * (h - 16);
+  const guide = t => `<line x1="${left}" x2="${right}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/>
+    <text x="0" y="${y(t) + 4}">${t}°</text>`;
+  const path = points.map((p, i) => `${i ? "L" : "M"}${x(p).toFixed(1)} ${y(p.battery.temp_c).toFixed(1)}`).join("");
+  svg.innerHTML = guide(55) + guide(50) +
+    `<path d="${path}" fill="none" stroke="var(--series)" stroke-width="2"/><circle id="dot" r="4" fill="var(--series)" visibility="hidden"/>`;
+  svg.onpointermove = event => {
+    if (!points.length) return;
+    const at = event.clientX - svg.getBoundingClientRect().left;
+    const p = points.reduce((a, b) => Math.abs(x(b) - at) < Math.abs(x(a) - at) ? b : a);
+    const dot = $("dot"); dot.setAttribute("cx", x(p)); dot.setAttribute("cy", y(p.battery.temp_c)); dot.setAttribute("visibility", "visible");
+    $("readout").textContent = `${time(when(p))} · ${p.battery.temp_c}°C`;
+  };
+}
+
+async function refresh() {
+  try {
+    const [devices, alerts, stats] = await Promise.all([getJson("/devices"), getJson("/alerts"), getJson("/stats")]);
+    const open = alerts.filter(a => a.status === "open");
+    drawFleet(devices, new Set(open.map(a => a.device_id)));
+    const online = devices.filter(d => d.status === "online").length;
+    $("tiles").replaceChildren(...[["Online", online], ["Offline", devices.length - online], ["Open alerts", open.length],
+      ["Rejected", stats.rejected], ["Duplicates", stats.duplicate], ["Out of order", stats.out_of_order], ["Wrong clock", stats.clock_invalid]]
+      .map(([label, value]) => { const tile = document.createElement("div"); tile.className = "card";
+        const b = document.createElement("b"), s = document.createElement("span"); b.textContent = value; s.textContent = label; tile.append(b, s); return tile; }));
+    const shown = alerts.filter(a => !alertFilter || a.status === alertFilter).reverse().slice(0, 30);
+    $("alerts").replaceChildren(row(["Bus", "Status", "Opened", "Closed", "Max °C"], "th"),
+      ...shown.map(a => row([a.device_id, (a.status === "open" ? "⚠ " : "✓ ") + a.status, time(a.opened_at), a.closed_at ? time(a.closed_at) : "–", a.max_temp_c])));
+    const from = new Date(Date.now() - 300000).toISOString(), to = new Date(Date.now() + 60000).toISOString();
+    const bus = selected;
+    const response = await fetch(`/devices/${bus}/telemetry?from=${from}&to=${to}`);
+    const readings = response.ok ? await response.json() : [];
+    if (bus === selected) { points = readings; drawChart(); }  // ignore a reply for a bus no longer selected
+    $("diagnose").textContent = `Diagnose ${selected}`;
+    if (diagnosing) await diagnose();
+    $("health").textContent = "";
+  } catch (error) {
+    $("health").textContent = "· cannot reach the API";
+  }
+}
+
+async function send(body, label) {
+  const response = await fetch("/ingest", { method: "POST", body });
+  const reply = await response.text();
+  if (label) $("log").textContent = `${label} → ${response.status} ${reply}\n` + $("log").textContent;
+}
+
+function reading(temp = testTemp, secondsAgo = 0) {
+  const angle = Date.now() / 10000;
+  return { device_id: TEST_BUS, seq: Date.now(), ts: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+    battery: { soc: 75, temp_c: temp }, gps: { lat: 12.9716 + 0.006 * Math.sin(angle), lon: 77.5946 + 0.006 * Math.cos(angle) } };
+}
+
+function tick(label) {
+  const message = reading();
+  if (fault === "slow") message.ts = new Date(Date.now() - 7200000).toISOString();
+  if (fault === "seq" && last) message.seq = last.seq;
+  if (fault === "battery") delete message.battery;
+  else if (!last || fault !== "seq") last = message;
+  return send(JSON.stringify(message), label);
+}
+
+async function diagnose() {
+  const report = await getJson(`/devices/${diagnosing}/triage`);
+  if (report.device_id !== diagnosing) return;
+  $("verdict").className = "";
+  $("verdict").textContent = `${report.device_id}: ${report.verdict}`;
+  $("checks").replaceChildren(...report.checks.map(c => row([(c.ok ? "✓ " : "⚠ ") + c.name, c.finding])));
+  $("reasons").replaceChildren(...report.rejected.map(r => row(["Rejected " + time(r.received_at), r.reason])));
+}
+$("diagnose").onclick = () => { diagnosing = selected; diagnose(); };
+
+for (const button of $("faults").children) button.onclick = () => {
+  fault = button.dataset.fault; press("faults", button);
+  $("log").textContent = `fault: ${button.textContent}${timer ? "" : " (start the test bus to send it)"}\n` + $("log").textContent;
+};
+
+$("power").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("log").textContent = "Test bus stopped. It shows offline after the silence limit.\n" + $("log").textContent; }
+  else { selected = TEST_BUS; tick("start"); timer = setInterval(tick, 1000); }
+  $("power").textContent = timer ? "Stop test bus (go silent)" : "Start test bus";
+  $("power").setAttribute("aria-pressed", Boolean(timer));
+};
+
+function press(group, button) {
+  for (const b of $(group).children) b.setAttribute("aria-pressed", b === button);
+}
+
+for (const button of $("temps").children) button.onclick = () => {
+  testTemp = Number(button.dataset.temp); press("temps", button);
+  $("log").textContent = `test bus temperature set to ${testTemp}°${timer ? "" : " (start the test bus to send it)"}\n` + $("log").textContent;
+};
+for (const button of $("filters").children) button.onclick = () => { alertFilter = button.dataset.status; press("filters", button); refresh(); };
+
+const actions = {
+  glitch: () => send(JSON.stringify(reading(58)), "one 58° reading"),
+  duplicate: async () => { const m = JSON.stringify(last || reading()); if (!last) { last = JSON.parse(m); await send(m, "first copy"); } await send(m, "same message again"); },
+  late: () => send(JSON.stringify(reading(testTemp, 30)), "reading from 30 s ago"),
+  clock: () => send(JSON.stringify({ ...reading(), ts: "1970-01-01T00:00:00Z" }), "1970 timestamp"),
+  malformed: () => send('{"device_id": "bus-099", "seq": ', "malformed JSON"),
+  nobattery: () => { const m = reading(); delete m.battery; return send(JSON.stringify(m), "no battery"); },
+};
+for (const button of document.querySelectorAll("[data-do]")) button.onclick = async () => { await actions[button.dataset.do](); refresh(); };
+
+(async function loop() { await refresh(); setTimeout(loop, 1000); })();
+</script>
+</body>
+</html>

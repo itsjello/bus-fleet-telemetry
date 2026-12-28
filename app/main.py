@@ -1,11 +1,12 @@
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import AwareDatetime
 from pydantic_core import to_json
 
@@ -97,6 +98,11 @@ def get_stats():
         "out_of_order": counts.get("out_of_order", 0),
         "clock_invalid": counts.get("clock_invalid", 0),
     }
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    return FileResponse(Path(__file__).with_name("static") / "dashboard.html")
 
 
 @app.get("/health")

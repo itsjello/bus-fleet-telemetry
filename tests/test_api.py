@@ -111,9 +111,9 @@ def test_unreadable_timestamp_is_rejected_and_history_still_works(client, ts):
     assert client.get("/stats").json()["rejected"] == 1
 
 
-def test_history_of_a_nul_device_id_is_not_found(client):
-    response = client.get("/devices/%00/telemetry?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z")
-    assert response.status_code == 404
+def test_dashboard_is_served(client):
+    response = client.get("/dashboard")
+    assert response.status_code == 200 and "Fleet test dashboard" in response.text
 
 
 def triage(client, after):
@@ -177,6 +177,11 @@ def test_triage_retired_buses_do_not_make_a_fault_look_fleet_wide(client):
     assert "Nothing is arriving" in triage(client, 1)["verdict"]
     # Hours later the others have stopped too, but not at the same time as bus-017.
     assert "Nothing is arriving" in triage(client, 4 * 3600)["verdict"]
+
+
+def test_history_of_a_nul_device_id_is_not_found(client):
+    response = client.get("/devices/%00/telemetry?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z")
+    assert response.status_code == 404
 
 
 def test_silent_device_goes_offline_after_five_minutes(client):
