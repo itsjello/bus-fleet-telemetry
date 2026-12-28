@@ -34,6 +34,11 @@ def test_exactly_50_does_not_close():
     assert run([56, 56, 56, 50])[0]["closed"] is None
 
 
+def test_hovering_around_55_does_not_flap():
+    [alert] = run([56, 56, 56] + [54, 56] * 100)
+    assert alert["closed"] is None
+
+
 def test_max_includes_the_readings_before_the_alert_opened():
     assert run([56, 59, 57])[0]["max"] == 59
 
