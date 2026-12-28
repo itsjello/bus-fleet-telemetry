@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import random
 import time
@@ -16,6 +17,17 @@ SILENT_AFTER_TICKS = int(os.environ.get("SILENT_AFTER_SECONDS", "30"))
 OVERHEAT_CYCLE = [45.0] * 30 + [54.0, 56.0, 57.0, 58.0] + [58.0] * 60 + [56.0] + [52.0, 53.0] * 15 + [49.0] + [45.0] * 30
 
 
+def position(device_id: str) -> dict:
+    """Each bus drives its own one-minute loop; the loops are laid out in a 5 by 4 grid."""
+    index = int(device_id[-3:]) - 1
+    row, column = divmod(index, 5)
+    angle = time.time() * 2 * math.pi / 60 + index
+    return {
+        "lat": round(12.9716 + (1.5 - row) * 0.012 + 0.004 * math.sin(angle), 6),
+        "lon": round(77.5946 + (column - 2) * 0.012 + 0.004 * math.cos(angle), 6),
+    }
+
+
 def reading(device_id: str, seq: int, temp_c: float | None = None) -> dict:
     return {
         "device_id": device_id,
@@ -25,10 +37,7 @@ def reading(device_id: str, seq: int, temp_c: float | None = None) -> dict:
             "soc": round(random.uniform(60, 90), 1),
             "temp_c": temp_c if temp_c is not None else round(random.uniform(35, 45), 1),
         },
-        "gps": {
-            "lat": round(12.9716 + random.uniform(-0.01, 0.01), 6),
-            "lon": round(77.5946 + random.uniform(-0.01, 0.01), 6),
-        },
+        "gps": position(device_id),
     }
 
 
