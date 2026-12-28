@@ -2,20 +2,122 @@
 
 Live fleet state and battery overheat alerts for an electric-bus fleet (option B1).
 
+## Install
+
+You need:
+
+| Tool | Needed for |
+|---|---|
+| Docker Desktop | running everything |
+| Git | getting the code |
+| Python 3.11 or later | only the check script and tests |
+
+On macOS with [Homebrew](https://brew.sh):
+
+    brew install --cask docker-desktop
+    brew install git python
+    open -a Docker
+
+Accept Docker's terms and wait until it says it is running. `docker compose version` should print a version.
+
+    git clone https://github.com/itsjello/bus-fleet-telemetry.git
+    cd bus-fleet-telemetry
+
+Run every command below from this folder.
+
 ## Run
 
-    docker compose up --build
+    OFFLINE_AFTER_SECONDS=30 docker compose up --build -d
+    docker compose ps
 
-This starts Postgres, the API and a simulator of 20 buses. Interactive API docs are at http://localhost:8000/docs.
+The first build downloads images, so it takes longer. `db`, `api` and `simulator` should all be running.
 
-A bus is marked offline after 5 minutes of silence. To see it sooner: `OFFLINE_AFTER_SECONDS=30 docker compose up --build`.
+| What | Where |
+|---|---|
+| Dashboard | http://localhost:8000/dashboard |
+| Interactive API docs | http://localhost:8000/docs |
 
-`docker compose down -v` removes the stored data.
+`OFFLINE_AFTER_SECONDS=30` is for demos, so you do not wait long to see a bus go offline. Leave it out to get the
+required 5 minutes.
+
+    docker compose logs -f api simulator    # follow the logs (Ctrl+C to leave)
+    docker compose down                     # stop, keep the data
+    docker compose down -v                  # stop and delete the data
 
 ## Dashboard
 
-http://localhost:8000/dashboard shows the fleet moving on a map, alerts, counters and one bus's temperature chart.
-Its buttons drive an extra test bus, `bus-099`, to trigger each case by hand. The data it sends is stored like any other.
+The dashboard shows the 20 buses moving on a grid (not a street map), counters, alerts and a table of all buses.
+A green bus is online, a red pulsing bus has an open alert, and a grey bus is offline. Click a bus on the map to see
+its temperature over the last 5 minutes.
+
+Within about 30 seconds of starting, `bus-020` goes silent (then offline) and `bus-017` starts to overheat.
+
+The buttons drive an extra test bus, `bus-099`. Press **Start test bus** and keep the tab visible.
+
+| Press | Expected |
+|---|---|
+| One hot glitch | no alert |
+| Overheat 58° | an alert opens after about 3 seconds |
+| Warm 52° | the alert stays open |
+| Cool 45° | the alert closes |
+| Duplicate | reply says `duplicate` |
+| Late reading | stored; **Out of order** goes up |
+| 1970 clock | stored; **Wrong clock** goes up |
+| Malformed JSON | `400`; **Rejected** goes up |
+| No battery | `422`; **Rejected** goes up |
+
+To practise triage, press **Diagnose bus-099**, then break the test bus. Set the fault back to **None** between tries
+and allow about 15 seconds for the verdict.
+
+| Fault | Diagnosis |
+|---|---|
+| Stop test bus | nothing is arriving |
+| Always no battery | sending, but rejected |
+| Stuck seq | repeated `seq`, readings dropped |
+| Clock 2 h slow | wrong clock |
+
+Data from the test bus is stored like any other.
+
+## Test
+
+### Check the running system
+
+This takes about 3 minutes. **The first command deletes the stored data.**
+
+    docker compose down -v
+    OFFLINE_AFTER_SECONDS=30 docker compose up --build -d
+    sleep 180
+    python3 scripts/check.py
+
+It prints PASS or FAIL for each requirement.
+
+### Automated tests
+
+These cover the exact temperature and 5-minute boundaries. Set up Python once:
+
+    python3 -m venv .venv
+    .venv/bin/pip install -r requirements-dev.txt
+
+The API tests need their own database, because **they empty every table**. Start a temporary one, run the tests,
+then remove it:
+
+    docker run -d --rm --name fleet-testdb -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:16
+    until docker exec fleet-testdb pg_isready -h 127.0.0.1; do sleep 1; done
+    TEST_DATABASE_URL=postgresql://postgres@localhost:55432/postgres .venv/bin/pytest
+    docker stop fleet-testdb
+
+Without `TEST_DATABASE_URL` the API tests are skipped.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `command not found: docker` or `Cannot connect to the Docker daemon` | open Docker Desktop and wait |
+| Port 8000 already in use | `lsof -nP -iTCP:8000 -sTCP:LISTEN` shows what is using it |
+| Dashboard says it cannot reach the API | `docker compose ps`, then `docker compose logs api db` |
+| `bus-020` is not offline yet | wait, and check you started with `OFFLINE_AFTER_SECONDS=30` |
+| Code changes have no effect | `docker compose up --build -d` |
+| `fleet-testdb` name already in use | `docker stop fleet-testdb` |
 
 ## API
 
@@ -93,21 +195,3 @@ It only sees what reached the server, so power and network still have to be chec
 To read the rejected messages directly:
 
     docker compose exec db psql -U fleet -c "SELECT received_at, reason, body FROM rejected_messages WHERE body LIKE '%bus-017%' ORDER BY id DESC LIMIT 20"
-
-## Check the running system
-
-    docker compose down -v    # deletes stored data
-    OFFLINE_AFTER_SECONDS=30 docker compose up --build -d
-    sleep 180
-    python3 scripts/check.py
-
-It prints PASS or FAIL for each requirement. The 5-minute and temperature boundaries are covered by the tests below.
-
-## Tests
-
-    python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-    .venv/bin/pytest
-
-The API tests need a throwaway Postgres, because **they empty every table**. Without `TEST_DATABASE_URL` they are skipped.
-
-    TEST_DATABASE_URL=postgresql://user@localhost:5432/fleet_test .venv/bin/pytest
