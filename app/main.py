@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import AwareDatetime
 from pydantic_core import to_json
 
-from . import alerts, devices, ingestion, telemetry
+from . import alerts, devices, ingestion, telemetry, triage
 from .db import create_pool
 
 
@@ -70,6 +70,14 @@ def get_telemetry(
     if readings is None:
         raise HTTPException(404, "unknown device")
     return json_response(readings)
+
+
+@app.get("/devices/{device_id}/triage")
+def get_triage(device_id: str):
+    if "\x00" in device_id:
+        raise HTTPException(404, "unknown device")
+    with app.state.pool.connection() as conn:
+        return json_response(triage.diagnose(conn, device_id, app.state.clock()))
 
 
 @app.get("/alerts")

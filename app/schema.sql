@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     PRIMARY KEY (device_id, seq)
 );
 CREATE INDEX IF NOT EXISTS telemetry_history ON telemetry (device_id, event_time);
+CREATE INDEX IF NOT EXISTS telemetry_arrival ON telemetry (device_id, received_at);
 
 CREATE TABLE IF NOT EXISTS alerts (
     alert_id   bigserial PRIMARY KEY,

@@ -116,6 +116,69 @@ def test_history_of_a_nul_device_id_is_not_found(client):
     assert response.status_code == 404
 
 
+def triage(client, after):
+    client.clock.now += timedelta(seconds=after)
+    return client.get("/devices/bus-017/triage").json()
+
+
+def test_triage_nothing_arriving(client):
+    send(client, message(1))
+    assert "Nothing is arriving" in triage(client, 60)["verdict"]
+
+
+def test_triage_messages_rejected(client):
+    send(client, message(1))
+    client.clock.now += timedelta(seconds=30)
+    send(client, '{"device_id": "bus-017", "seq": ')
+    report = triage(client, 1)
+    assert "rejected" in report["verdict"] and report["rejected"][0]["reason"] == "malformed JSON"
+
+
+def test_triage_repeated_seq(client):
+    send(client, message(1))
+    client.clock.now += timedelta(seconds=30)
+    send(client, message(1))
+    assert "repeats a stored seq" in triage(client, 1)["verdict"]
+
+
+def test_triage_slow_clock(client):
+    send(client, message(1, ts=T0 - timedelta(hours=2)))
+    assert "clock is wrong" in triage(client, 1)["verdict"]
+
+
+def test_triage_healthy_fleet_wide_and_unknown(client):
+    for device in ("bus-017", "bus-001", "bus-002"):
+        send(client, message(1, second=0, device=device))
+    assert "normally" in triage(client, 1)["verdict"]
+    assert "Most of the fleet" in triage(client, 60)["verdict"]
+    assert "never heard" in client.get("/devices/nope/triage").json()["verdict"]
+
+
+def test_triage_old_rejection_does_not_mean_still_sending(client):
+    send(client, message(1))
+    client.clock.now += timedelta(seconds=1)
+    send(client, '{"device_id": "bus-017", ')
+    verdict = triage(client, 4 * 3600)["verdict"]
+    assert "Nothing is arriving" in verdict and "rejected before it stopped" in verdict
+    send(client, '{"device_id": "bus-999", ')
+    client.clock.now += timedelta(hours=1)
+    assert "Only rejected" in client.get("/devices/bus-999/triage").json()["verdict"]
+
+
+def test_triage_retired_buses_do_not_make_a_fault_look_fleet_wide(client):
+    for n in range(3):
+        send(client, message(1, device=f"retired-{n}"))
+    client.clock.now += timedelta(days=2)
+    for device in ("bus-001", "bus-002", "bus-017"):
+        send(client, message(1, device=device))
+    client.clock.now += timedelta(seconds=30)
+    for device in ("bus-001", "bus-002"):
+        send(client, message(2, device=device))
+    assert "Nothing is arriving" in triage(client, 1)["verdict"]
+    # Hours later the others have stopped too, but not at the same time as bus-017.
+    assert "Nothing is arriving" in triage(client, 4 * 3600)["verdict"]
+
+
 def test_silent_device_goes_offline_after_five_minutes(client):
     send(client, message(1))
     client.clock.now = T0 + timedelta(seconds=299)
